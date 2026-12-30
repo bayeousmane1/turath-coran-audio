@@ -17,7 +17,7 @@ permissions:
   pages: write
 
 env:
-  OUTIL: 'c189c04e59cfeed48d83bc96c0ea40e87c5816b3'
+  OUTIL: 'a5e9fe3787fc5c186062384b58d308f9b3758bba'
   MODELE: https://huggingface.co/Abdou/quran-asr-small/resolve/0c2744b9d70aaf45ba574c30c5d318c575258e66
   EMPREINTE: 88f9df290d57b8890275d79187b77515aeeb12626a42bc76cbd0f8bfcaff00f0
 
