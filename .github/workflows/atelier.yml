@@ -110,7 +110,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Ce que la machine ferait d'un dossier partagé, rejoué sans rien créer ni publier : les lots restent en mémoire. L'adresse du dossier n'est écrite nulle part.
+  # Ce que la machine ferait d'un dossier partagé ou d'un ZIP, rejoué sans rien créer ni publier : les lots restent en mémoire. Son adresse n'est écrite nulle part.
   sonder:
     if: github.event.action == 'sonde'
     runs-on: ubuntu-24.04
@@ -130,7 +130,8 @@ jobs:
           dire = lambda *a: (sys.stdout.write(' '.join(propre(x) for x in a)[:1500] + '\n'), sys.stdout.flush())
           with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as f:
               charge = json.load(f).get('client_payload') or {}
-          ident, demandes = str(charge.get('dossier') or ''), charge.get('demandes') or []
+          ident, zip_, demandes = str(charge.get('dossier') or ''), str(charge.get('fichier') or ''), charge.get('demandes') or []
+          lien = 'https://drive.google.com/file/d/' + zip_ + '/view?usp=sharing' if zip_ else 'https://drive.google.com/drive/folders/' + ident + '?usp=sharing'
 
 
           class Faux:
@@ -214,7 +215,7 @@ jobs:
 
           def demander(sourates):
               return lots.ouvrir('essai-x', 'essai', M.A.ecrire_corps({'v': 1, 'sorte': 'coran', 'n': 1, 'geste': 'couper', 'id': 'essai', 'recitant': {'nom': 'Essai', 'court': '', 'ar': '', 'lecture': 'h', 'maniere': '', 'source': 'x', 'accord': 'x'},
-                                                                           'le': M.A.maintenant(), 'envoi': 'x', 'fichier': 'Un dossier partagé', 'son': {'lien': 'https://drive.google.com/drive/folders/' + ident + '?usp=sharing'}, 'sourates': sourates}))
+                                                                           'le': M.A.maintenant(), 'envoi': 'x', 'fichier': 'Un dossier partagé', 'son': {'lien': lien}, 'sourates': sourates}))
 
 
           try:
