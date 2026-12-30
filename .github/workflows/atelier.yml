@@ -110,88 +110,134 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Ce que la machine voit d'un dossier partagé : combien de fichiers, lesquels se prennent, et pourquoi les autres non. L'adresse du dossier n'est écrite nulle part.
+  # Ce que la machine ferait d'un dossier partagé, rejoué sans rien créer ni publier : les lots restent en mémoire. L'adresse du dossier n'est écrite nulle part.
   sonder:
     if: github.event.action == 'sonde'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: *outil
-      - run: |
-          pip install -q numpy==2.2.6
-          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
-      - name: Regarder le dossier
+      - run: *modele
+      - name: Rejouer les demandes
         run: |
           python3 - <<'EOF'
-          import json, os, re, sys, tempfile, time
-          from concurrent.futures import ThreadPoolExecutor
-          from pathlib import Path
+          import hashlib, json, os, re, sys, time, traceback
           sys.path[:0] = ['outil/server/android/recitations', 'outil/server/android/qasaid']
           import machine as M
 
-          net = lambda s: re.sub(r'[\w-]{20,}', '…', re.sub(r'https?://\S+', '(adresse)', str(s)))[:260]
-          dire = lambda *a: (sys.stdout.write(' '.join(net(x) for x in a) + '\n'), sys.stdout.flush())
+          propre = lambda s: re.sub(r'[\w-]{20,}', '…', re.sub(r'https?://\S+', '(adresse)', str(s)))
+          dire = lambda *a: (sys.stdout.write(' '.join(propre(x) for x in a)[:1500] + '\n'), sys.stdout.flush())
           with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as f:
-              ident = str((json.load(f).get('client_payload') or {}).get('dossier') or '')
-          vrai = M.urllib.request.urlopen
+              charge = json.load(f).get('client_payload') or {}
+          ident, demandes = str(charge.get('dossier') or ''), charge.get('demandes') or []
 
-          def urlopen(q, **k):
+
+          class Faux:
+              # Les lots, en mémoire : rien ne part chez GitHub.
+              def __init__(self):
+                  self.l, self.n, self.blobs, self.garde = {}, 0, {}, 60_000_000
+
+              def lots(self, pages=5):
+                  return sorted(self.l.values(), key=lambda x: -x['id'])
+
+              def lot(self, numero):
+                  return self.l.get(int(numero))
+
+              def ouvrir(self, id_, titre, corps):
+                  self.n += 1
+                  self.l[self.n] = {'id': self.n, 'tag_name': f'atelier-{id_}', 'name': titre, 'body': corps, 'draft': True, 'assets': [], 'created_at': M.A.maintenant()}
+                  return self.l[self.n]
+
+              def ecrire(self, lot, corps):
+                  lot['body'] = corps
+                  return lot
+
+              def fermer(self, lot):
+                  self.l.pop(lot['id'], None)
+
+              def joindre(self, lot, nom, octets, etiquette='', sorte=''):
+                  lot['assets'] = [f for f in lot['assets'] if f['name'] != nom]
+                  f = {'id': 1000 + len(self.blobs) + len(lot['assets']) + self.n * 100, 'name': nom, 'label': etiquette, 'size': len(octets), 'octets': octets if len(octets) <= self.garde else None}
+                  lot['assets'].append(f)
+                  return f
+
+              def oter(self, lot, f):
+                  lot['assets'] = [x for x in lot['assets'] if x['id'] != f['id']]
+
+              def lire(self, f):
+                  return f['octets']
+
+              def deposer(self, octets):
+                  s = hashlib.sha1(b'blob %d\0' % len(octets) + octets).hexdigest()
+                  self.blobs[s] = octets
+                  return s
+
+              def prendre(self, sha):
+                  return self.blobs[sha]
+
+              def rappeler(self):
+                  pass
+
+
+          lots, repondre = Faux(), M.A.repondre
+
+
+          def repondre_(lots_, lot, n, etat, r):
+              if etat == 'refusee':
+                  dire('   la raison naît ici :')
+                  for ligne in traceback.format_exc().splitlines()[-14:]:
+                      dire('     ', ligne.replace(os.getcwd(), ''))
+              return repondre(lots_, lot, n, etat, r)
+          M.A.repondre = repondre_
+
+
+          def passer(lot, oreille=None):
               t = time.time()
               try:
-                  r = vrai(q, **k)
-              except Exception as x:
-                  dire('   réseau :', type(x).__name__, getattr(x, 'code', ''), getattr(x, 'reason', ''), f'{time.time() - t:.1f} s')
-                  raise
-              u = M.urllib.parse.urlsplit(r.geturl())
-              dire('   réseau :', r.status, u.netloc + u.path[:40], r.headers.get('content-type'), r.headers.get('content-length'), f'{time.time() - t:.1f} s')
-              return r
-          M.urllib.request.urlopen = urlopen
-
-          def titre(b):
-              m = re.search(rb'<title>(.*?)</title>', b[:200000], re.S)
-              return m[1].decode(errors='replace').strip() if m else ''
-
-          def essai(source, nom):
-              t = time.time()
-              try:
-                  b = source.lire(nom)
-                  dire(' ', nom, ':', len(b), 'octets,', b[:8].hex(), f'{time.time() - t:.1f} s')
-                  return b
+                  M.couper(lots, lot['id'], oreille)
               except BaseException as x:
-                  dire(' ', nom, ': RATÉ,', type(x).__name__, x, f'{time.time() - t:.1f} s')
+                  dire('   TOMBÉ :', type(x).__name__, x)
+                  for ligne in traceback.format_tb(x.__traceback__)[-8:]:
+                      dire('     ', ligne.strip().replace(os.getcwd(), ''))
+              etat, mots = M.A.reponse(lot, 1)
+              r = json.loads(lots.blobs[mots[0]]) if mots else {}
+              if etat == 'prete':
+                  par = {}
+                  for k in r['versets']:
+                      par[k.split(':')[0]] = par.get(k.split(':')[0], 0) + 1
+                  dire(f'   prête en {time.time() - t:.0f} s :', len(r['versets']), 'versets', par, '; sourates', r['sourates'], '; autres', r.get('autres'), '; refus', r.get('refus'), '; manque', r['manque'][:30], '; muets', r['muets'][:30], ';', len(r['coupes']), 'coupes', [c.get('doute') for c in r['coupes']][:40])
+              else:
+                  dire(f'   {etat} en {time.time() - t:.0f} s :', {k: v for k, v in r.items() if k not in ('v', 'n', 'le')})
+              return etat
+
+
+          def demander(sourates):
+              return lots.ouvrir('essai-x', 'essai', M.A.ecrire_corps({'v': 1, 'sorte': 'coran', 'n': 1, 'geste': 'couper', 'id': 'essai', 'recitant': {'nom': 'Essai', 'court': '', 'ar': '', 'lecture': 'h', 'maniere': '', 'source': 'x', 'accord': 'x'},
+                                                                           'le': M.A.maintenant(), 'envoi': 'x', 'fichier': 'Un dossier partagé', 'son': {'lien': 'https://drive.google.com/drive/folders/' + ident + '?usp=sharing'}, 'sourates': sourates}))
+
 
           try:
-              with tempfile.TemporaryDirectory() as la:
-                  dire('1. La page du dossier')
-                  try:
-                      with vrai(M.urllib.request.Request('https://drive.google.com/embeddedfolderview?id=' + ident, headers={'User-Agent': 'Mozilla/5.0'}), timeout=90) as r:
-                          page = r.read(30_000_000)
-                      dire('  ', len(page), 'octets ; titre :', titre(page), '; entrées :', page.count(b'flip-entry-title'), '; liens de fichiers :', page.count(b'/file/d/'), '; dossiers :', page.count(b'/folders/'))
-                  except BaseException as x:
-                      dire('   RATÉ,', type(x).__name__, x)
-                  source = M.Dossier(ident, la)
-                  noms = sorted(source.liens)
-                  ranges = {int(n[:3]): n for n in noms if re.fullmatch(r'\d{3}\.\w{2,5}', n)}
-                  dire('  ', len(noms), 'fichiers lus par la machine, dont', len(ranges), 'nommés par leur numéro ; manquent :', [s for s in range(1, 115) if s not in ranges][:40], '; autres :', len(noms) - len(ranges))
-                  dire('2. Un par un')
-                  pris = {s: essai(source, ranges[s]) for s in (114, 1, 109, 100, 13, 10) if s in ranges}
-                  dire('3. Le plus lourd')
-                  if 2 in ranges:
-                      essai(source, ranges[2])
-                  dire('4. Quatre à la fois, comme la machine')
-                  with ThreadPoolExecutor(4) as fils:
-                      l = list(fils.map(lambda s: bool(essai(source, ranges[s])), [s for s in range(100, 115) if s in ranges]))
-                  dire('  ', sum(l), 'pris sur', len(l))
-                  dire('5. Le son')
-                  for s, b in pris.items():
-                      if b:
-                          f = Path(la, 'son')
-                          f.write_bytes(b)
-                          try:
-                              dire('  ', s, ':', round(len(M.D.onde(f, M.RYTHME)) / M.RYTHME), 'secondes')
-                          except BaseException as x:
-                              dire('  ', s, ': RATÉ,', type(x).__name__, x)
+              oreille = M.D.Oreille('modele', os.cpu_count() or 2) if os.path.isdir('modele') else None
+              for x in demandes:
+                  sourates, ecouter = list(range(x['de'], x['a'] + 1)), x.get('ecouter', 0)
+                  dire(f"Demande : les sourates {x['de']} à {x['a']}")
+                  avant, parent = set(lots.l), demander(sourates)
+                  passer(parent)
+                  enfants = [y for i, y in sorted(lots.l.items()) if i not in avant and i != parent['id']]
+                  for y in enfants:
+                      d = M.demande(y)
+                      son = next((f for f in y['assets'] if f['name'].startswith('son-')), None)
+                      dire('   lot :', d and d['fichier'], '; sourates', d and d['sourates'], '; fichiers', d and [(f[0], round((f[2] - f[1]) / 1000)) for f in d['fichiers']], ';', son and round(son['size'] / 1e6), 'Mo')
+                  for y in enfants[:ecouter]:
+                      if oreille and next((f for f in y['assets'] if f['name'].startswith('son-')), {}).get('octets'):
+                          dire('  Découpe de', M.demande(y)['fichier'])
+                          passer(y, oreille)
+                  for i in [i for i in lots.l if i not in avant]:
+                      lots.l.pop(i)
+                  lots.blobs.clear()
           except BaseException as x:
               dire('ARRÊT :', type(x).__name__, x)
+              for ligne in traceback.format_tb(x.__traceback__)[-8:]:
+                  dire('  ', ligne.strip().replace(os.getcwd(), ''))
           EOF
